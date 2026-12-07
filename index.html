@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TreeDrive — Google Drive File Tree</title>
+
+<!-- General & Color Scheme -->
+<meta name="description" content="Browse a Google Drive folder tree as a list in the browser.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f5f5f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#161b22" media="(prefers-color-scheme: dark)">
+
+<!-- Open Graph -->
+<meta property="og:type" content="website">
+<meta property="og:title" content="TreeDrive — Google Drive File Tree">
+<meta property="og:description" content="Browse a Google Drive folder tree as a list in the browser.">
+
+<!-- Apple / Mobile Web App -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="TreeDrive">
+
+<style>
+  :root { color-scheme: light dark; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+    line-height: 1.5;
+    background: #fff;
+    color: #111;
+  }
+
+  /* ---- top bar: horizontally scrollable on overflow ---- */
+  #bar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: #f5f5f5;
+    border-bottom: 1px solid #ddd;
+    padding: 6px 8px;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    font-size: 12px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    white-space: nowrap;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+  }
+  #bar > * { flex: 0 0 auto; }
+  #bar input {
+    font: inherit;
+    flex: 0 0 auto;
+    padding: 3px 6px;
+    border: 1px solid #bbb;
+    border-radius: 3px;
+    flex: 1 1 360px;
+    min-width: 240px;
+    max-width: none;
+  }
+  #bar input#apiKey {
+    flex: 0 0 140px;
+    min-width: 140px;
+  }
+  #bar button {
+    font: inherit;
+    padding: 3px 10px;
+    border: 1px solid #bbb;
+    background: #fff;
+    cursor: pointer;
+    border-radius: 3px;
+    white-space: nowrap;
+  }
+  #bar button:hover { background: #eee; }
+  #bar button:disabled { opacity: 0.4; cursor: default; background: #fff; }
+  #bar button:disabled:hover { background: #fff; }
+  #bar button.flash { background: #238636; border-color: #2ea043; color: #fff; }
+
+  @media (min-width: 1100px) {
+    #bar input#target { flex: 1 1 520px; min-width: 520px; }
+  }
+  @media (max-width: 500px) {
+    #bar { padding: 5px 6px; gap: 6px; }
+    #bar input#target { flex: 1 1 180px; min-width: 180px; }
+    #bar input#apiKey { flex: 0 0 110px; min-width: 110px; }
+    #bar button { padding: 3px 8px; }
+  }
+
+  @media (prefers-color-scheme: dark) {
+    body { background: #0d1117; color: #e6edf3; }
+    #bar { background: #161b22; border-color: #30363d; }
+    #bar input { background: #0d1117; color: #e6edf3; border-color: #30363d; }
+    #bar button { background: #21262d; color: #e6edf3; border-color: #30363d; }
+    #bar button:hover { background: #30363d; }
+    #bar button:disabled { background: #21262d; }
+    #bar button:disabled:hover { background: #21262d; }
+    #status { color: #8b949e; }
+    #tree .folder { color: #58a6ff; }
+    #tree .file { color: #e6edf3; }
+    #tree .archive-link { color: #d2a8ff; }
+    .dim { color: #6e7681; }
+  }
+
+  #status { padding: 6px 8px; color: #666; }
+  #tree { padding: 0 8px 40px; white-space: pre; }
+  #tree .folder { color: #0550ae; }
+  #tree .file { color: #111; }
+  #tree a { color: inherit; text-decoration: none; }
+  #tree a:hover { text-decoration: underline; }
+  #tree .archive-link { color: #8250df; }
+  #tree .row { display: inline-block; padding: 0 2px; cursor: pointer; }
+  #tree .row.selected { text-decoration: underline; text-underline-offset: 2px; }
+  .dim { color: #999; }
+</style>
+</head>
+<body>
+
+<div id="bar">
+  <input id="target" type="text" placeholder="Drive folder URL, Folder ID, or path (default: igi1-project-files)" />
+  <input id="apiKey" type="password" placeholder="API key" title="Colab API Secret Key" />
+  <button id="load">Load</button>
+  <button id="rescan" title="Force re-scan Drive and update JSON snapshot">Rescan</button>
+  <button id="toggle">Links: off</button>
+  <button id="copyRaw" disabled title="Copy direct download URL (or Tree API JSON URL if nothing is selected)">Copy Raw</button>
+  <button id="openRaw" disabled title="Open direct download URL (or Tree API JSON URL) in a new tab">Open Raw</button>
+</div>
+<div id="status"></div>
+<div id="tree"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  const DEFAULT_API_BASE = "https://treedrive-api.ofpigi.com";
+  const DEFAULT_API_KEY = "igi1-secret-key";
+  const DEFAULT_TARGET = "igi1-project-files";
+  const BASE_TITLE = "Drive Tree";
+
+  const targetEl = document.getElementById("target");
+  const apiKeyEl = document.getElementById("apiKey");
+  const loadBtn = document.getElementById("load");
+  const rescanBtn = document.getElementById("rescan");
+  const toggleBtn = document.getElementById("toggle");
+  const copyRawBtn = document.getElementById("copyRaw");
+  const openRawBtn = document.getElementById("openRaw");
+  const statusEl = document.getElementById("status");
+  const treeEl = document.getElementById("tree");
+
+  let apiBase = DEFAULT_API_BASE;
+  let treePayload = null;
+  let items = [];
+  let linksOn = false;
+  let selectedItem = null;
+
+  function setStatus(msg) { statusEl.textContent = msg || ""; }
+
+  function syncUrl(targetVal) {
+    try {
+      const u = new URL(location.href);
+      u.searchParams.set("url", targetVal);
+      history.replaceState(null, "", u.toString());
+    } catch (e) {}
+  }
+
+  function treeApiUrl(targetVal, refresh) {
+    return apiBase + "/api/tree?target=" + encodeURIComponent(targetVal) +
+           "&refresh=" + (refresh ? "true" : "false") +
+           "&key=" + encodeURIComponent(apiKeyEl.value.trim() || DEFAULT_API_KEY);
+  }
+
+  async function loadDrive(input, refresh) {
+    const targetVal = (input || "").trim() || DEFAULT_TARGET;
+    const keyVal = apiKeyEl.value.trim() || DEFAULT_API_KEY;
+    localStorage.setItem("treedrive_key", keyVal);
+
+    setStatus(refresh ? "Rescanning Google Drive…" : "Loading snapshot…");
+    treeEl.textContent = "";
+    items = [];
+    treePayload = null;
+    selectedItem = null;
+    setRawButtons(false);
+
+    try {
+      const url = apiBase + "/api/tree?target=" + encodeURIComponent(targetVal) + "&refresh=" + (refresh ? "true" : "false");
+      const res = await fetch(url, { headers: { "x-api-key": keyVal } });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || ("API " + res.status));
+
+      treePayload = data;
+      items = data.items || [];
+      document.title = data.root_name || BASE_TITLE;
+      syncUrl(targetVal);
+
+      const cacheTag = data.cached ? " (cached JSON)" : " (fresh scan)";
+      setStatus(
+        data.stats.files + " files, " + data.stats.folders + " folders — " +
+        data.stats.total_size_human + cacheTag
+      );
+      setRawButtons(true);
+      render();
+    } catch (err) {
+      document.title = BASE_TITLE;
+      setStatus(err.message || String(err));
+    }
+  }
+
+  function currentRawTarget() {
+    if (!treePayload) return null;
+    if (selectedItem) {
+      return selectedItem.type === "file" ? selectedItem.direct_link : selectedItem.view_link;
+    }
+    return treeApiUrl(targetEl.value.trim() || DEFAULT_TARGET, false);
+  }
+
+  function setRawButtons(enabled) {
+    copyRawBtn.disabled = !enabled;
+    openRawBtn.disabled = !enabled;
+  }
+
+  async function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      try { await navigator.clipboard.writeText(text); return true; } catch (e) {}
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-1000px";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e) { return false; }
+  }
+
+  function flash(btn, text) {
+    const original = btn.textContent;
+    btn.textContent = text;
+    btn.classList.add("flash");
+    setTimeout(function () {
+      btn.textContent = original;
+      btn.classList.remove("flash");
+    }, 1200);
+  }
+
+  copyRawBtn.addEventListener("click", async function () {
+    const target = currentRawTarget();
+    if (!target) return;
+    const ok = await copyText(target);
+    if (ok) flash(copyRawBtn, "Copied!");
+    else window.prompt("Copy this URL:", target);
+  });
+
+  openRawBtn.addEventListener("click", function () {
+    const target = currentRawTarget();
+    if (!target) return;
+    window.open(target, "_blank", "noopener,noreferrer");
+  });
+
+  function buildTree(flatList) {
+    const root = { name: "", type: "dir", children: {} };
+    flatList.forEach(function (it) {
+      const parts = it.path.split("/");
+      let node = root;
+      parts.forEach(function (part, i) {
+        if (!node.children[part]) {
+          node.children[part] = {
+            name: part,
+            type: (i === parts.length - 1) ? it.type : "dir",
+            item: (i === parts.length - 1) ? it : null,
+            children: {}
+          };
+        }
+        node = node.children[part];
+      });
+    });
+    return root;
+  }
+
+  function isArchiveOrMedia(name) {
+    return /\.(zip|7z|rar|iso|mdf|mds|mp4|mp3)$/i.test(name);
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function render() {
+    if (!treePayload) { treeEl.textContent = ""; return; }
+    const root = buildTree(items);
+    const out = [];
+
+    function walk(node, depth, prefixPath) {
+      const names = Object.keys(node.children).sort(function (a, b) {
+        const ca = node.children[a], cb = node.children[b];
+        if (ca.type !== cb.type) return ca.type === "dir" ? -1 : 1;
+        return a.localeCompare(b);
+      });
+
+      names.forEach(function (name, idx) {
+        const child = node.children[name];
+        const isLast = idx === names.length - 1;
+        const indent = "  ".repeat(depth);
+        const branchChar = depth === 0 ? "" : (isLast ? "└─ " : "├─ ");
+        const fullPath = prefixPath ? prefixPath + "/" + name : name;
+        const meta = child.item;
+
+        const sizeHint = (child.type === "file" && meta && meta.size_human)
+          ? ' <span class="dim">(' + escapeHtml(meta.size_human) + ')</span>'
+          : '';
+
+        const label = child.type === "dir"
+          ? '<span class="folder">' + escapeHtml(name) + "/</span>"
+          : '<span class="file">' + escapeHtml(name) + "</span>" + sizeHint;
+
+        const isSelected = (selectedItem && selectedItem.path === fullPath);
+        const rowClass = "row" + (isSelected ? " selected" : "");
+        const dataAttr = ' data-path="' + escapeHtml(fullPath) + '"';
+
+        let inner;
+        if (linksOn && meta) {
+          const href = child.type === "dir" ? meta.view_link : meta.direct_link;
+          const cls = (child.type === "file" && isArchiveOrMedia(name)) ? "archive-link" : "";
+          inner = '<a class="' + cls + '" href="' + escapeHtml(href) + '" target="_blank" rel="noopener noreferrer">' + label + "</a>";
+        } else {
+          inner = label;
+        }
+
+        const line = indent + branchChar + '<span class="' + rowClass + '"' + dataAttr + ">" + inner + "</span>";
+        out.push(line);
+
+        if (child.type === "dir" && Object.keys(child.children).length) {
+          walk(child, depth + 1, fullPath);
+        }
+      });
+    }
+
+    walk(root, 0, "");
+    treeEl.innerHTML = out.join("\n");
+  }
+
+  treeEl.addEventListener("click", function (e) {
+    const row = e.target.closest(".row");
+    if (!row) return;
+    const path = row.getAttribute("data-path");
+    const found = items.find(function (it) { return it.path === path; }) || null;
+
+    if (linksOn && e.target.tagName === "A") {
+      selectedItem = found;
+      highlightSelected();
+      return;
+    }
+
+    if (selectedItem && selectedItem.path === path) {
+      selectedItem = null;
+    } else {
+      selectedItem = found;
+    }
+    highlightSelected();
+  });
+
+  function highlightSelected() {
+    treeEl.querySelectorAll(".row.selected").forEach(function (el) {
+      el.classList.remove("selected");
+    });
+    if (selectedItem) {
+      treeEl.querySelectorAll(".row").forEach(function (el) {
+        if (el.getAttribute("data-path") === selectedItem.path) el.classList.add("selected");
+      });
+    }
+  }
+
+  function updateToggle() {
+    toggleBtn.textContent = "Links: " + (linksOn ? "on" : "off");
+  }
+
+  loadBtn.addEventListener("click", function () { loadDrive(targetEl.value, false); });
+  rescanBtn.addEventListener("click", function () { loadDrive(targetEl.value, true); });
+  targetEl.addEventListener("keydown", function (e) {
+    if (e.key === "Enter") loadDrive(targetEl.value, false);
+  });
+  toggleBtn.addEventListener("click", function () {
+    linksOn = !linksOn;
+    updateToggle();
+    render();
+  });
+
+  // Init from URL params or localStorage
+  const params = new URLSearchParams(location.search);
+  if (params.get("api")) apiBase = params.get("api").trim().replace(/\/+$/, "");
+  apiKeyEl.value = params.get("key") || localStorage.getItem("treedrive_key") || DEFAULT_API_KEY;
+  const initialTarget = params.get("url") || DEFAULT_TARGET;
+  targetEl.value = initialTarget;
+
+  updateToggle();
+  loadDrive(initialTarget, false);
+})();
+</script>
+</body>
+</html>
