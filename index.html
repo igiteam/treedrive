@@ -91,7 +91,7 @@
     white-space: nowrap;
   }
   #bar button:hover { background: #eee; }
-  #bar button:disabled { opacity: 0.4; cursor: default; background: #fff; }
+  #bar button:disabled { opacity: 0.45; cursor: default; background: #fff; }
   #bar button:disabled:hover { background: #fff; }
   #bar button.flash { background: #238636; border-color: #2ea043; color: #fff; }
 
@@ -145,6 +145,7 @@
   <button id="openRaw" disabled title="Open direct download URL (or Tree API JSON URL) in a new tab">Open Raw</button>
   <button id="downloadSh" disabled title="Download .sh script to save selected folder/file (or entire tree) to your SSD/HDD">Download .sh</button>
   <button id="openColab" title="Open Google Colab notebook in a new tab to start the API manually">Colab</button>
+  <button id="healthBtn" title="Check TreeDrive Colab API health">Health</button>
 </div>
 <div id="status"></div>
 <div id="tree"></div>
@@ -168,6 +169,7 @@
   const openRawBtn = document.getElementById("openRaw");
   const downloadShBtn = document.getElementById("downloadSh");
   const openColabBtn = document.getElementById("openColab");
+  const healthBtn = document.getElementById("healthBtn");
   const statusEl = document.getElementById("status");
   const treeEl = document.getElementById("tree");
 
@@ -193,6 +195,28 @@
            "&key=" + encodeURIComponent(apiKeyEl.value.trim() || DEFAULT_API_KEY);
   }
 
+  async function checkHealth() {
+    const keyVal = apiKeyEl.value.trim() || DEFAULT_API_KEY;
+    localStorage.setItem("treedrive_key", keyVal);
+    setStatus("API: checking…");
+    try {
+      const res = await fetch(apiBase + "/health", { headers: { "x-api-key": keyVal } });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        setStatus("API: unhealthy (" + (data.detail || ("HTTP " + res.status)) + ") — start via Colab if needed.");
+        return false;
+      }
+      const extra = [];
+      if (data.port !== undefined) extra.push("port " + data.port);
+      if (data.aria2_installed !== undefined) extra.push("aria2=" + (data.aria2_installed ? "yes" : "no"));
+      setStatus("API: healthy" + (extra.length ? " (" + extra.join(", ") + ")" : ""));
+      return true;
+    } catch (err) {
+      setStatus("API: offline (" + (err.message || "unreachable") + ") — start via Colab if needed.");
+      return false;
+    }
+  }
+
   async function loadDrive(input, refresh) {
     const targetVal = (input || "").trim() || DEFAULT_TARGET;
     const keyVal = apiKeyEl.value.trim() || DEFAULT_API_KEY;
@@ -208,7 +232,7 @@
     try {
       const url = apiBase + "/api/tree?target=" + encodeURIComponent(targetVal) + "&refresh=" + (refresh ? "true" : "false");
       const res = await fetch(url, { headers: { "x-api-key": keyVal } });
-      const data = await res.json();
+      const data = await res.json().catch(function () { return {}; });
       if (!res.ok) throw new Error(data.detail || ("API " + res.status));
 
       treePayload = data;
@@ -225,7 +249,12 @@
       render();
     } catch (err) {
       document.title = BASE_TITLE;
-      setStatus(err.message || String(err));
+      const msg = err && err.message ? err.message : String(err);
+      if (/failed to fetch/i.test(msg)) {
+        setStatus("API: offline (cannot reach backend) — start via Colab if needed.");
+      } else {
+        setStatus("API: error (" + msg + ")");
+      }
     }
   }
 
@@ -326,6 +355,8 @@
   openColabBtn.addEventListener("click", function () {
     window.open(DEFAULT_COLLAB_URL, "_blank", "noopener,noreferrer");
   });
+
+  healthBtn.addEventListener("click", checkHealth);
 
   async function copyText(text) {
     if (navigator.clipboard && window.isSecureContext) {
